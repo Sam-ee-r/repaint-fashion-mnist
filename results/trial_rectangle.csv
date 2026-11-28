@@ -1,0 +1,6 @@
+method,seconds_per_image,psnr_hidden,ssim_hidden,lpips_hidden,acc_inpainted,acc_recovery,n_class_changed,class_change_rate
+mean-fill,0.0,9.731,0.299,0.207,0.91,0.833,5,0.027
+telea,0.0,15.687,0.582,0.113,0.915,0.889,3,0.016
+navier-stokes,0.0,16.334,0.609,0.109,0.91,0.833,4,0.022
+"RePaint r=1,j=1",0.302,19.055,0.729,0.061,0.92,0.944,2,0.011
+"RePaint r=5,j=5",1.465,20.819,0.775,0.045,0.925,1.0,1,0.005

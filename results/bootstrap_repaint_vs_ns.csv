@@ -1,0 +1,19 @@
+shape,metric,repaint_minus_ns,ci_low,ci_high,verdict
+rectangle,PSNR (higher better),4.5251,3.9868,5.0515,RePaint better
+rectangle,SSIM (higher better),0.1692,0.1524,0.1857,RePaint better
+rectangle,LPIPS (lower better),-0.0621,-0.0681,-0.0559,RePaint better
+rectangle,accuracy (higher better),0.0098,-0.004,0.024,no clear difference
+rectangle,class-change rate (lower better),-0.0105,-0.0217,0.0,no clear difference
+rectangle,accuracy recovery (higher better),0.116,-0.0513,0.3077,no clear difference
+irregular,PSNR (higher better),4.1355,3.7159,4.5825,RePaint better
+irregular,SSIM (higher better),0.2176,0.2035,0.2324,RePaint better
+irregular,LPIPS (lower better),-0.1161,-0.1237,-0.1082,RePaint better
+irregular,accuracy (higher better),0.0239,-0.002,0.052,no clear difference
+irregular,class-change rate (lower better),-0.0342,-0.0622,-0.0085,RePaint better
+irregular,accuracy recovery (higher better),0.0745,-0.0066,0.1635,no clear difference
+thin,PSNR (higher better),5.4453,4.9648,5.9545,RePaint better
+thin,SSIM (higher better),0.0458,0.04,0.0517,RePaint better
+thin,LPIPS (lower better),-0.027,-0.0298,-0.0243,RePaint better
+thin,accuracy (higher better),0.012,0.002,0.024,RePaint better
+thin,class-change rate (lower better),-0.0109,-0.0236,0.0,no clear difference
+thin,accuracy recovery (higher better),0.1788,0.0322,0.3715,RePaint better

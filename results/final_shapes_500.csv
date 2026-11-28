@@ -1,0 +1,13 @@
+mask_shape,method,seconds_total,psnr_hidden,ssim_hidden,lpips_hidden,acc_masked,acc_inpainted,acc_recovery,n_class_changed,class_change_rate
+irregular,"RePaint r=3,j=5",422.96,17.803,0.754,0.072,0.606,0.882,0.857,27,0.058
+irregular,mean-fill,0.0,9.492,0.245,0.278,0.606,0.78,0.54,76,0.164
+irregular,navier-stokes,0.11,13.662,0.536,0.188,0.606,0.858,0.783,43,0.093
+irregular,telea,0.15,13.051,0.502,0.196,0.606,0.85,0.758,46,0.099
+rectangle,"RePaint r=3,j=5",422.86,20.614,0.777,0.043,0.842,0.916,0.86,10,0.022
+rectangle,mean-fill,0.0,9.996,0.32,0.205,0.842,0.888,0.535,25,0.054
+rectangle,navier-stokes,0.05,16.083,0.608,0.105,0.842,0.906,0.744,15,0.032
+rectangle,telea,0.06,15.494,0.586,0.108,0.842,0.91,0.791,14,0.03
+thin,"RePaint r=3,j=5",422.8,23.356,0.946,0.013,0.86,0.924,0.941,3,0.006
+thin,mean-fill,0.0,9.798,0.595,0.169,0.86,0.898,0.559,18,0.039
+thin,navier-stokes,0.05,17.909,0.9,0.04,0.86,0.912,0.765,8,0.017
+thin,telea,0.07,16.173,0.872,0.057,0.86,0.912,0.765,9,0.019
