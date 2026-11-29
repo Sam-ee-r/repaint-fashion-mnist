@@ -11,7 +11,10 @@ Generative AI course project, FAST NUCES Karachi, Fall 2026 (BCS-7A)
 
 ## What this is
 
-Product photos often have a sticker, logo or watermark covering part of the item. We trained a small diffusion model (DDPM) from scratch on Fashion-MNIST, implemented the **RePaint** sampler on top of it, and compared it with classical OpenCV inpainting on three kinds of synthetic occlusion.
+Product photos often have a sticker, logo or watermark covering part of the item. We trained small diffusion models (DDPMs) from scratch, implemented the **RePaint** sampler on top of them, and compared it with classical OpenCV inpainting on three kinds of synthetic occlusion. The study runs on two datasets:
+
+- **Study A:** Fashion-MNIST, 28x28 grayscale (a controlled benchmark)
+- **Study B:** Fashion Product Images (Small), 64x64 colour product photos (closer to the real problem)
 
 We wanted to answer three questions:
 
@@ -21,7 +24,9 @@ We wanted to answer three questions:
 
 Paper implemented: [RePaint: Inpainting Using Denoising Diffusion Probabilistic Models](https://openaccess.thecvf.com/content/CVPR2022/html/Lugmayr_RePaint_Inpainting_Using_Denoising_Diffusion_Probabilistic_Models_CVPR_2022_paper.html) (Lugmayr et al., CVPR 2022).
 
-## Main results (500 held-out test images)
+## Main results
+
+**Study A: Fashion-MNIST (500 test images, clean accuracy 92.8%)**
 
 | Mask | Method | PSNR in hole (dB) | SSIM | LPIPS | Classifier accuracy | Classes changed |
 |---|---|---|---|---|---|---|
@@ -32,23 +37,37 @@ Paper implemented: [RePaint: Inpainting Using Denoising Diffusion Probabilistic 
 | thin | Navier-Stokes | 17.91 | 0.900 | 0.040 | 91.2% | 8 |
 | thin | **RePaint** | **23.36** | **0.946** | **0.013** | **92.4%** | 3 |
 
-Bold means the difference from Navier-Stokes is clear in a paired bootstrap (95% interval excludes zero). Clean accuracy is 92.8%.
+**Study B: colour product photos (300 test images, clean accuracy 93.0%)**
 
-- RePaint beats classical inpainting on every image metric, by 4 to 5 dB PSNR.
-- More resamplings help with diminishing returns. Jump length made no measurable difference.
-- The downstream gain is smaller: accuracy improves clearly only on thin masks, and class changes drop clearly only on irregular masks.
-- Class changes grow with mask size for every method, more slowly for RePaint.
+| Mask | Method | PSNR in hole (dB) | SSIM | LPIPS | Classifier accuracy | Classes changed |
+|---|---|---|---|---|---|---|
+| rectangle | Navier-Stokes | 15.64 | 0.508 | 0.113 | 89.3% | 14 |
+| rectangle | **RePaint** | **17.60** | **0.616** | **0.058** | 90.7% | 12 |
+| irregular | Navier-Stokes | 15.37 | 0.584 | 0.167 | 83.3% | 37 |
+| irregular | **RePaint** | **17.64** | **0.694** | **0.082** | 84.0% | 32 |
+| thin | Navier-Stokes | 20.48 | 0.838 | 0.023 | 92.7% | 6 |
+| thin | **RePaint** | **22.48** | **0.883** | **0.013** | 92.3% | 4 |
+
+Bold means the difference from Navier-Stokes is clear in a paired bootstrap (95% interval excludes zero).
+
+- RePaint beats classical inpainting on every image metric in both studies: about 4 to 5 dB PSNR on Fashion-MNIST and about 2 dB on colour photos, with LPIPS roughly halved.
+- More resamplings help with diminishing returns (r = 2 is enough on colour photos). Jump length made no measurable difference (tested in Study A).
+- The downstream gain is smaller. On Fashion-MNIST accuracy improves clearly only on thin masks and class changes drop clearly only on irregular masks. On colour photos no accuracy or class-change difference is clear with 300 images.
+- Class changes grow with hole size for every method. On colour photos, with a quarter of the image hidden, RePaint changes classes about as often as the classical methods.
 
 Full details are in the [project report](docs/Project_Report.pdf).
 
-![Final comparison](figures/final_comparison.png)
+![Final comparison, Fashion-MNIST](figures/final_comparison.png)
+
+![Colour product photos, irregular masks](figures/colour_qualitative_irregular.png)
 
 ## Repository layout
 
 ```
-notebooks/   RePaint_Fashion_MNIST_GenAI_Project.ipynb   full notebook with saved outputs
+notebooks/   RePaint_Fashion_MNIST_GenAI_Project.ipynb   Study A, full notebook with saved outputs
+             RePaint_Colour_Fashion_Products.ipynb        Study B, colour product photos
 data/        fashion-mnist/                              the four Fashion-MNIST .gz files
-results/     CSV tables from the experiments
+results/     CSV tables from the experiments (Study B files end in _color)
 figures/     every figure from the notebook and report
 docs/        Project_Report.pdf, Project_Proposal.pdf
 paper/       the RePaint paper
@@ -60,17 +79,17 @@ The CSVs in `results/` are taken from the tables the notebook printed, so values
 
 The notebook is written for Google Colab with a T4 GPU.
 
-1. Open `notebooks/RePaint_Fashion_MNIST_GenAI_Project.ipynb` in Colab and select a GPU runtime.
-2. Run all cells top to bottom. It mounts Google Drive and saves checkpoints and CSVs to `MyDrive/repaint_project`, so a rerun skips work that is already done.
+1. Open `notebooks/RePaint_Fashion_MNIST_GenAI_Project.ipynb` (Study A) or `notebooks/RePaint_Colour_Fashion_Products.ipynb` (Study B) in Colab and select a GPU runtime.
+2. Run all cells top to bottom. It mounts Google Drive and saves checkpoints and CSVs to `MyDrive/repaint_project` (Study B: `MyDrive/repaint_color`), so a rerun skips work that is already done.
 3. torchvision downloads Fashion-MNIST automatically. The copies in `data/` are the same files, if you want them offline (place them in `./data/FashionMNIST/raw/`).
 
-Rough timings on a T4: about 30 minutes to train the DDPM, then 1 to 2 hours for all the experiments. RePaint with r = 3 takes about 0.85 s per image.
+Rough timings on a T4. Study A: about 30 minutes to train, 1 to 2 hours of experiments, RePaint at r = 3 about 0.85 s per image. Study B: about 47 minutes to train, about 2.5 hours of experiments, RePaint at r = 3 about 3.1 s per image. The colour dataset is downloaded from Hugging Face (`ashraq/fashion-product-images-small`) by its notebook.
 
 Without retraining, the appendix cell at the end reloads the saved models from Drive.
 
 ## Demo
 
-Section 13 of the notebook launches a Gradio app. You pick a test image, use a generated mask or draw your own, set the resamplings r and jump length j, and compare mean fill, Telea, Navier-Stokes and RePaint side by side with their metrics.
+Section 13 of each notebook launches a Gradio app. You pick a test image, use a generated mask or draw your own, set the resamplings r and jump length j, and compare mean fill, Telea, Navier-Stokes and RePaint side by side with their metrics.
 
 The filled region is a plausible guess made by the model, not a faithful restoration of what was hidden.
 
@@ -81,8 +100,11 @@ The filled region is a plausible guess made by the model, not a faithful restora
 - 30 epochs, batch 128, Adam (lr 2e-4), gradient clipping 1.0, EMA weights (0.999)
 - Evaluation classifier: small CNN trained on clean images, 93.2% test accuracy
 
+Study B uses an 8.83M-parameter U-Net with four resolution levels and attention at the two lowest, 40 epochs, batch 64, mixed precision, and a classifier with 91.7% test accuracy.
+
 ## References
 
 1. A. Lugmayr et al. "RePaint: Inpainting Using Denoising Diffusion Probabilistic Models." CVPR 2022.
 2. J. Ho, A. Jain, P. Abbeel. "Denoising Diffusion Probabilistic Models." NeurIPS 2020.
 3. H. Xiao, K. Rasul, R. Vollgraf. "Fashion-MNIST." arXiv:1708.07747, 2017. MIT license.
+4. Fashion Product Images (Small), public research dataset of store photos, used for coursework only. Check its licence before any commercial use.
