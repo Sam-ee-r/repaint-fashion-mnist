@@ -29,9 +29,15 @@ from skimage.metrics import structural_similarity as ssim_fn
 parser = argparse.ArgumentParser()
 parser.add_argument("--files", default="demo_files", help="folder with ddpm_color.pt, classifier_color.pt, products_64.pt")
 parser.add_argument("--share", action="store_true", help="also create a public gradio link")
+parser.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"],
+                    help="force a device (default: best one found)")
+parser.add_argument("--check", action="store_true",
+                    help="run a short self-test with the real files, save check.png, and exit without starting the app")
 args = parser.parse_args()
 
-if torch.cuda.is_available():
+if args.device != "auto":
+    device = torch.device(args.device)
+elif torch.cuda.is_available():
     device = torch.device("cuda")
 elif torch.backends.mps.is_available():
     device = torch.device("mps")
@@ -265,39 +271,51 @@ def show_grid(x, title="", ncols=8, save=None):
 
 # ---- RePaint (section 7) ----
 
+# Order of timesteps RePaint visits.
+# Going down one step = denoise. Going up one step = add noise back (that is the resampling).
+# The last entry, -1, means the clean image.
+# Every `jump` steps we climb back up `jump` steps and denoise again, resample - 1 extra times.
+# resample=1 never climbs, so it is normal DDPM sampling plus the mask rule.
 def repaint_schedule(jump=1, resample=1):
+    # extra visits left at each jump point
     jumps = {j: resample - 1 for j in range(0, T - jump, jump)}
     t = T
     ts = []
     while t >= 1:
         t -= 1
-        ts.append(t)
-        if jumps.get(t, 0) > 0:
+        ts.append(t)                  # denoise down to t
+        if jumps.get(t, 0) > 0:       # jump point with visits left
             jumps[t] -= 1
-            for _ in range(jump):
+            for _ in range(jump):     # climb back up `jump` steps
                 t += 1
                 ts.append(t)
     ts.append(-1)
     return ts
 
+# mask is 1 on hidden pixels. only the visible part of x0 is ever used
 @torch.no_grad()
 def repaint_chunk(model, x0, mask, jump, resample, show_progress):
     B = x0.shape[0]
     ts = repaint_schedule(jump, resample)
-    pairs = list(zip(ts[:-1], ts[1:]))
-    x = torch.randn_like(x0)
+    pairs = list(zip(ts[:-1], ts[1:]))   # (step we are at, step we go to next)
+    x = torch.randn_like(x0)             # start from pure noise
     for t_last, t_cur in (tqdm(pairs, desc=f"RePaint r={resample} j={jump}") if show_progress else pairs):
         if t_cur < t_last:
+            # going down: the model denoises the whole image by one step
             x_unknown = p_sample_step(model, x, t_last)
+            # known part: the real image noised to the same level (the clean image at the very end)
             if t_cur >= 0:
                 x_known = q_sample(x0, torch.full((B,), t_cur, device=device, dtype=torch.long))
             else:
                 x_known = x0
+            # the key line: hidden pixels from the model, visible pixels from the real image
             x = mask * x_unknown + (1 - mask) * x_known
         else:
+            # going up: add one step of noise back (resampling)
             x = alphas[t_cur].sqrt() * x + betas[t_cur].sqrt() * torch.randn_like(x)
     return x
 
+# splits big batches into chunks so they fit in memory
 def repaint(model, x0, mask, jump=1, resample=1, show_progress=True, chunk=150):
     model.eval()
     outs = []
@@ -417,6 +435,45 @@ clf = SmallCNN().to(device)
 clf.load_state_dict(torch.load(os.path.join(args.files, "classifier_color.pt"), map_location=device))
 clf.eval()
 print("models loaded")
+
+
+# ---- self-test (python demo/demo_local.py --check) ----
+
+def self_check():
+    print("\n--- self-test on", device, "---")
+    # 1. same weights and same input on the CPU and on the chosen device should agree
+    xt, tt = torch.randn(4, 3, IMG, IMG), torch.tensor([10, 250, 600, 990])
+    with torch.no_grad():
+        on_cpu = copy.deepcopy(ema).cpu().eval()(xt, tt)
+        on_dev = ema(xt.to(device), tt.to(device)).cpu()
+    print("1. U-Net, largest difference CPU vs %s: %.2e (want below about 1e-3)" % (device, (on_cpu - on_dev).abs().max()))
+    # 2. the classifier on the held-out split; the notebook printed 91.71%
+    print("2. classifier test accuracy: %.2f%% (notebook: 91.71%%)" % (100 * test_accuracy(clf)))
+    # 3. RePaint on a few test images, r = 1 like the demo default
+    set_seed(1)
+    x = to_float(test_u8[:6])
+    m = make_mask_batch(6, "rectangle")
+    dmg = apply_mask_batch(x, m)
+    t0 = time.time()
+    rp = repaint(ema, x, m, jump=J_BEST, resample=1, show_progress=False)
+    secs = time.time() - t0
+    ns, telea = classical_inpaint(dmg, m, "ns"), classical_inpaint(dmg, m, "telea")
+    p_rp, p_ns = masked_psnr(rp, x, m), masked_psnr(ns, x, m)
+    print("3. RePaint r=1 on 6 images: %.1fs, PSNR in hole %.2f dB vs Navier-Stokes %.2f dB, RePaint better on %d of 6"
+          % (secs, p_rp.mean(), p_ns.mean(), int((p_rp > p_ns).sum())))
+    print("   visible pixels unchanged: max change %.1e (want 0)" % ((1 - m) * (rp - x)).abs().max())
+    fig, axes = plt.subplots(5, 6, figsize=(8, 7))
+    for r, (name, imgs) in enumerate([("original", x), ("with sticker", dmg), ("Telea", telea), ("Navier-Stokes", ns), ("RePaint", rp)]):
+        for i in range(6):
+            show_rgb(axes[r, i], imgs[i])
+        axes[r, 0].set_ylabel(name, fontsize=8)
+    out = os.path.join(args.files, "check.png")
+    fig.savefig(out, dpi=120, bbox_inches="tight")
+    print("   picture saved to", out, "(compare with figures/colour_qualitative_rectangle.png)")
+
+if args.check:
+    self_check()
+    sys.exit(0)
 
 
 # ---- the Gradio app (section 13) ----

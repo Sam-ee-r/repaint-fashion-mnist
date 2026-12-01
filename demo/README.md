@@ -28,7 +28,23 @@ python demo/demo_local.py
 
 Use `--files PATH` if the three files are somewhere else. Your browser opens the app. Add `--share` to get a public link.
 
-It picks the fastest device it finds: NVIDIA GPU, then Apple GPU (Mac), then CPU.
+It picks the fastest device it finds: NVIDIA GPU, then Apple GPU (Mac), then CPU. Use `--device cpu` (or `mps`, `cuda`) to force one.
+
+## 4. Check it first
+
+```
+python demo/demo_local.py --check
+```
+
+This runs a short self-test with your real files and exits without opening the app. It prints three checks and saves `demo_files/check.png`:
+
+1. The U-Net gives the same output on the CPU and on the chosen device. The largest difference should be below about 1e-3. If it is much bigger on the Apple GPU, run the demo with `--device cpu`.
+2. The classifier test accuracy should print 91.71%, the number in the notebook. If it does not, the files are not the ones from the Colab run.
+3. RePaint (r = 1) is run on six test images with rectangle stickers. It should beat Navier-Stokes on most of them, and the visible pixels should come back unchanged (max change 0).
+
+Compare `check.png` with `figures/colour_qualitative_rectangle.png`. The random noise is not the same on a Mac as on the Colab GPU, so the fills will not match pixel for pixel. They should look similar in quality: sensible colours and texture continuing into the hole, with some soft blur at r = 1.
+
+On a Mac the script sets `PYTORCH_ENABLE_MPS_FALLBACK=1`, so any operation the Apple GPU lacks is handed to the CPU. Use a recent PyTorch (2.x) and macOS 13 or later.
 
 ## Using the app
 
