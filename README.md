@@ -66,6 +66,7 @@ Full details are in the [project report](docs/Project_Report.pdf).
 ```
 notebooks/   RePaint_Fashion_MNIST_GenAI_Project.ipynb   Study A, full notebook with saved outputs
              RePaint_Colour_Fashion_Products.ipynb        Study B, colour product photos
+demo/        demo_local.py, README.md                     run the colour demo without Colab
 data/        fashion-mnist/                              the four Fashion-MNIST .gz files
 results/     CSV tables from the experiments (Study B files end in _color)
 figures/     every figure from the notebook and report
@@ -88,6 +89,8 @@ Rough timings on a T4. Study A: about 30 minutes to train, 1 to 2 hours of exper
 Without retraining, the appendix cell at the end reloads the saved models from Drive.
 
 ## Demo
+
+The demo also runs outside Colab: see [demo/README.md](demo/README.md) for `demo/demo_local.py`, which loads the saved checkpoints and launches the same app on your own computer.
 
 Section 13 of each notebook launches a Gradio app. You pick a test image, use a generated mask or draw your own, set the resamplings r and jump length j, and compare mean fill, Telea, Navier-Stokes and RePaint side by side with their metrics.
 
