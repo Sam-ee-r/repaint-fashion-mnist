@@ -70,7 +70,7 @@ demo/        demo_local.py, README.md                     run the colour demo wi
 data/        fashion-mnist/                              the four Fashion-MNIST .gz files
 results/     CSV tables from the experiments (Study B files end in _color)
 figures/     every figure from the notebook and report
-docs/        Project_Report.pdf, Project_Proposal.pdf
+docs/        Project_Report.pdf, Project_Proposal.pdf, viva_notes.md, presentation_outline.md
 paper/       the RePaint paper
 ```
 
@@ -92,7 +92,7 @@ Without retraining, the appendix cell at the end reloads the saved models from D
 
 The demo also runs outside Colab: see [demo/README.md](demo/README.md) for `demo/demo_local.py`, which loads the saved checkpoints and launches the same app on your own computer.
 
-Section 13 of each notebook launches a Gradio app. You pick a test image, use a generated mask or draw your own, set the resamplings r and jump length j, and compare mean fill, Telea, Navier-Stokes and RePaint side by side with their metrics.
+Section 13 of each notebook launches a Gradio app. You pick a test image (or upload your own photo), use a generated mask or draw your own, set the resamplings r and jump length j, and compare mean fill, Telea, Navier-Stokes and RePaint side by side with their metrics.
 
 The filled region is a plausible guess made by the model, not a faithful restoration of what was hidden.
 
