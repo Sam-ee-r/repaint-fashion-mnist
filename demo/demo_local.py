@@ -513,18 +513,18 @@ def photo_to_input(photo):
 def current_image(index, photo):
     return photo_to_input(photo) if photo is not None else to_float(test_u8[int(index)])[None]
 
-# the evaluation classifier's top guess and how sure it is (it only knows the 10 trained types)
+# the evaluation classifier's best guesses with how sure it is (it only knows the 10 trained types)
 @torch.no_grad()
-def classify(x):
+def classify(x, k=3):
     clf.eval()
     p = F.softmax(clf(x.to(device)), dim=1)[0].cpu()
-    k = int(p.argmax())
-    return classes[k], float(p[k])
+    top = p.topk(k)
+    return [(classes[int(i)], float(v)) for v, i in zip(top.values, top.indices)]
 
 def preview(index, photo):
     x = current_image(index, photo)
-    name, conf = classify(x)
-    return big(x), f"**Classifier says:** {name} ({conf * 100:.0f}% sure)"
+    text = ", ".join(f"{name} ({prob * 100:.0f}%)" for name, prob in classify(x))
+    return big(x), f"**Classifier's top 3 guesses:** {text}"
 
 def run(index, mask_source, shape, seed, resample, photo, editor_value, progress=gr.Progress(track_tqdm=True)):
     x = current_image(index, photo)
@@ -539,8 +539,8 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, progress
     set_seed(int(seed))
     results = {"Telea": classical_inpaint(dmg, m, "telea"), "Navier-Stokes": classical_inpaint(dmg, m, "ns"),
                f"RePaint (r={int(resample)})": repaint(ema, x, m, jump=J_BEST, resample=int(resample))}
-    orig_cls, orig_conf = classify(x)
-    dmg_cls, _ = classify(dmg)
+    orig_cls, orig_conf = classify(x)[0]
+    dmg_cls = classify(dmg)[0][0]
     gallery = [(big(x), f"original: {orig_cls} ({orig_conf * 100:.0f}%)"), (big(dmg), f"with sticker: {dmg_cls}")]
     rows = []
     for name, out in results.items():
