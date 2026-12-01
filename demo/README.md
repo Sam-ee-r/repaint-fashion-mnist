@@ -40,9 +40,11 @@ This runs a short self-test with your real files and exits without opening the a
 
 1. The U-Net gives the same output on the CPU and on the chosen device. The largest difference should be below about 1e-3. If it is much bigger on the Apple GPU, run the demo with `--device cpu`.
 2. The classifier test accuracy should print 91.71%, the number in the notebook. If it does not, the files are not the ones from the Colab run.
-3. RePaint (r = 1) is run on six test images with rectangle stickers. It should beat Navier-Stokes on most of them, and the visible pixels should come back unchanged (max change 0).
+3. RePaint (r = 1) is run on six test images with rectangle stickers, and the visible pixels should come back unchanged (max change 0). Do not expect RePaint to win on every image: at r = 1 the gain over Navier-Stokes is small (about 0.5 dB on 100 images in our test, better on 59 of 100), so on six images it can lose on a few. Look at the picture.
 
 Compare `check.png` with `figures/colour_qualitative_rectangle.png`. The random noise is not the same on a Mac as on the Colab GPU, so the fills will not match pixel for pixel. They should look similar in quality: sensible colours and texture continuing into the hole, with some soft blur at r = 1.
+
+Tested on a MacBook Air (M4, 16 GB) with the real files: check 1 gave a difference of 7e-6, check 2 gave 91.71%, and the six-image r = 1 run took about 20 s. One image at r = 3 (the largest the demo offers) took about 22 s, and GPU memory stayed flat over repeated runs. Running a big batch (100 images, as in the notebook) ran out of GPU memory on that machine, but the demo only ever runs one image at a time.
 
 On a Mac the script sets `PYTORCH_ENABLE_MPS_FALLBACK=1`, so any operation the Apple GPU lacks is handed to the CPU. Use a recent PyTorch (2.x) and macOS 13 or later.
 
