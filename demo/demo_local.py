@@ -513,8 +513,18 @@ def photo_to_input(photo):
 def current_image(index, photo):
     return photo_to_input(photo) if photo is not None else to_float(test_u8[int(index)])[None]
 
+# the evaluation classifier's top guess and how sure it is (it only knows the 10 trained types)
+@torch.no_grad()
+def classify(x):
+    clf.eval()
+    p = F.softmax(clf(x.to(device)), dim=1)[0].cpu()
+    k = int(p.argmax())
+    return classes[k], float(p[k])
+
 def preview(index, photo):
-    return big(current_image(index, photo))
+    x = current_image(index, photo)
+    name, conf = classify(x)
+    return big(x), f"**Classifier says:** {name} ({conf * 100:.0f}% sure)"
 
 def run(index, mask_source, shape, seed, resample, photo, editor_value, progress=gr.Progress(track_tqdm=True)):
     x = current_image(index, photo)
@@ -529,20 +539,27 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, progress
     set_seed(int(seed))
     results = {"Telea": classical_inpaint(dmg, m, "telea"), "Navier-Stokes": classical_inpaint(dmg, m, "ns"),
                f"RePaint (r={int(resample)})": repaint(ema, x, m, jump=J_BEST, resample=int(resample))}
-    gallery = [(big(x), "original"), (big(dmg), "with sticker")]
+    orig_cls, orig_conf = classify(x)
+    dmg_cls, _ = classify(dmg)
+    gallery = [(big(x), f"original: {orig_cls} ({orig_conf * 100:.0f}%)"), (big(dmg), f"with sticker: {dmg_cls}")]
     rows = []
     for name, out in results.items():
-        gallery.append((big(out), f"{name}: {classes[int(predict(clf, out)[0])]}"))
+        cls_name = classes[int(predict(clf, out)[0])]
+        changed = cls_name != orig_cls  # compared with what the classifier says about the clean image
+        gallery.append((big(out), f"{name}: {cls_name}" + (" (class changed)" if changed else "")))
         rows.append({"method": name, "PSNR in hole": round(masked_psnr(out, x, m).item(), 2),
-                     "LPIPS in hole": round(masked_lpips(out, x, m).item(), 3)})
+                     "LPIPS in hole": round(masked_lpips(out, x, m).item(), 3),
+                     "predicted class": cls_name, "class changed": "yes" if changed else "no"})
     return gallery, pd.DataFrame(rows)
 
 with gr.Blocks(title="RePaint on product photos") as demo:
-    gr.Markdown("# Removing stickers from product photos with RePaint\nThe filled region is a plausible guess, not a faithful restoration.")
+    gr.Markdown("# Removing stickers from product photos with RePaint\nThe filled region is a plausible guess, not a faithful restoration.\n\n"
+                f"The classifier only knows these {len(classes)} types: {', '.join(classes)}. Any other item is forced into the nearest one.")
     with gr.Row():
         with gr.Column():
             index = gr.Slider(0, len(test_u8) - 1, value=0, step=1, label="test image")
             photo = gr.Image(label="or upload your own photo (optional, any size)", type="numpy", height=150)
+            label = gr.Markdown()
             mask_source = gr.Radio(["Generated sticker", "Draw my own"], value="Generated sticker", label="mask")
             shape = gr.Dropdown(list(MASK_FUNCS), value="rectangle", label="sticker shape")
             seed = gr.Slider(0, 999, value=7, step=1, label="seed")
@@ -553,9 +570,9 @@ with gr.Blocks(title="RePaint on product photos") as demo:
                                     brush=gr.Brush(default_size=20, colors=["#ff3b30"]))
     gallery = gr.Gallery(columns=5, height="auto", object_fit="contain")
     table = gr.Dataframe(interactive=False)
-    index.change(preview, inputs=[index, photo], outputs=editor)
-    photo.change(preview, inputs=[index, photo], outputs=editor)
-    demo.load(preview, inputs=[index, photo], outputs=editor)
+    index.change(preview, inputs=[index, photo], outputs=[editor, label])
+    photo.change(preview, inputs=[index, photo], outputs=[editor, label])
+    demo.load(preview, inputs=[index, photo], outputs=[editor, label])
     run_btn.click(run, inputs=[index, mask_source, shape, seed, resample, photo, editor], outputs=[gallery, table])
 
 
