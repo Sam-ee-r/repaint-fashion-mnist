@@ -584,9 +584,14 @@ def draw_zigzag(ts, step, window=120):
     return np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()
 
 # one column per snapshot, three rows: model's guess, real photo noised to the same level, combined
-def draw_strip(snaps, cell=96, gap=4, head=16):
+# the yellow outline marks the sticker: inside it the real pixels are thrown away, outside it they are kept
+def draw_strip(snaps, mask=None, cell=96, gap=4, head=16):
     if not snaps:
         return None
+    outline = None
+    if mask is not None:
+        hole = cv2.resize(mask[0, 0].cpu().numpy().astype(np.uint8), (cell, cell), interpolation=cv2.INTER_NEAREST)
+        outline, _ = cv2.findContours(hole, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     canvas = np.full((head + 3 * (cell + gap), len(snaps) * (cell + gap) + gap, 3), 40, np.uint8)
     for c, (t, *imgs) in enumerate(snaps):
         x0 = gap + c * (cell + gap)
@@ -594,7 +599,11 @@ def draw_strip(snaps, cell=96, gap=4, head=16):
         for r, img in enumerate(imgs):
             a = np.ascontiguousarray((to01(img) * 255).round().byte().permute(1, 2, 0).numpy())
             y0 = head + r * (cell + gap)
-            canvas[y0:y0 + cell, x0:x0 + cell] = cv2.resize(a, (cell, cell), interpolation=cv2.INTER_NEAREST)
+            tile = cv2.resize(a, (cell, cell), interpolation=cv2.INTER_NEAREST)
+            if outline is not None:
+                cv2.drawContours(tile, outline, -1, (0, 0, 0), 3)       # dark edge so the line shows on the static
+                cv2.drawContours(tile, outline, -1, (255, 214, 0), 1)
+            canvas[y0:y0 + cell, x0:x0 + cell] = tile
     return canvas
 
 def status_text(ev):
@@ -620,7 +629,7 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, show, pr
         for ev in repaint_steps(ema, x, m, J_BEST, resample):
             if "final" in ev:
                 break
-            yield SKIP, SKIP, status_text(ev), draw_zigzag(ev["ts"], ev["i"]), draw_strip(ev["snaps"])
+            yield SKIP, SKIP, status_text(ev), draw_zigzag(ev["ts"], ev["i"]), draw_strip(ev["snaps"], m)
         rp = ev["final"]
     else:
         rp = repaint(ema, x, m, jump=J_BEST, resample=resample)
@@ -637,7 +646,7 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, show, pr
                      "LPIPS in hole": round(masked_lpips(out, x, m).item(), 3),
                      "predicted class": cls_name, "class changed": "yes" if changed else "no"})
     if show:
-        yield gallery, pd.DataFrame(rows), "**Done.**", draw_zigzag(ev["ts"], ev["n"]), draw_strip(ev["snaps"])
+        yield gallery, pd.DataFrame(rows), "**Done.**", draw_zigzag(ev["ts"], ev["n"]), draw_strip(ev["snaps"], m)
     else:
         yield gallery, pd.DataFrame(rows), "", None, None
 
@@ -664,7 +673,9 @@ with gr.Blocks(title="RePaint on product photos") as demo:
         strip = gr.Image(label="snapshots from the run, noisiest on the left", interactive=False)
         gr.Markdown("Rows, top to bottom: **the model's guess** for the whole image at that noise level; "
                     "**your real photo** noised to the same level, which is pasted over everything outside the sticker; "
-                    "**the combined image**, which the next step starts from. t = 999 is pure static, t = 0 is clean.")
+                    "**the combined image**, which the next step starts from. The yellow outline marks the sticker: "
+                    "only the real pixels outside it are used, and the middle row shows what is under it just for reference. "
+                    "t = 999 is pure static, t = 0 is clean.")
     gallery = gr.Gallery(columns=5, height="auto", object_fit="contain")
     table = gr.Dataframe(interactive=False)
     index.change(preview, inputs=[index, photo], outputs=[editor, label])
