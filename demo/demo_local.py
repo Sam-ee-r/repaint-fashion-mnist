@@ -526,7 +526,78 @@ def preview(index, photo):
     text = ", ".join(f"{name} ({prob * 100:.0f}%)" for name, prob in classify(x))
     return big(x), f"**Classifier's top 3 guesses:** {text}"
 
-def run(index, mask_source, shape, seed, resample, photo, editor_value, progress=gr.Progress(track_tqdm=True)):
+# ---- "watch it work": the RePaint loop again, but it hands back snapshots as it goes ----
+# It is a copy of repaint_chunk for one image. It makes the same random draws in the same order,
+# so for the same seed the final image is identical to repaint(). Only the snapshots are extra.
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_agg import FigureCanvasAgg  # plain Agg canvas, safe to use from the app's worker thread
+
+@torch.no_grad()
+def repaint_steps(model, x0, mask, jump, resample, n_updates=20, n_snaps=8):
+    model.eval()
+    x0, mask = x0.to(device), mask.to(device)
+    B = x0.shape[0]
+    ts = repaint_schedule(jump, resample)
+    pairs = list(zip(ts[:-1], ts[1:]))
+    n = len(pairs)
+    update_at = {max(int(n * (k + 1) / n_updates) - 1, 0) for k in range(n_updates)}
+    snap_at = {max(int(n * (k + 1) / n_snaps) - 1, 0) for k in range(n_snaps)}
+    snaps, due = [], False  # a snapshot is taken at the next denoising step after one is due
+    x = torch.randn_like(x0)
+    for i, (t_last, t_cur) in enumerate(pairs):
+        due = due or i in snap_at
+        down = t_cur < t_last
+        if down:
+            x_unknown = p_sample_step(model, x, t_last)
+            if t_cur >= 0:
+                x_known = q_sample(x0, torch.full((B,), t_cur, device=device, dtype=torch.long))
+            else:
+                x_known = x0
+            x = mask * x_unknown + (1 - mask) * x_known
+            if due:
+                snaps.append((t_cur, x_unknown[0].cpu(), x_known[0].cpu(), x[0].cpu()))
+                due = False
+        else:
+            x = alphas[t_cur].sqrt() * x + betas[t_cur].sqrt() * torch.randn_like(x)
+        if i in update_at:
+            yield {"i": i + 1, "n": n, "t": t_cur, "down": down, "ts": ts, "snaps": snaps}
+    yield {"final": x.cpu(), "n": n, "ts": ts, "snaps": snaps}
+
+# noise level against step: a straight line down without resampling, a zigzag with it
+def draw_zigzag(ts, step):
+    fig = Figure(figsize=(5.5, 2.2), dpi=110)
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
+    ax.plot(range(len(ts)), ts, color="#6b7fd7", linewidth=1)
+    ax.plot([step], [ts[step]], "o", color="#ff9500")
+    ax.set_xlabel("step of the run")
+    ax.set_ylabel("noise level t")
+    ax.set_ylim(-30, T + 30)
+    fig.tight_layout()
+    fig.canvas.draw()
+    return np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()
+
+# one column per snapshot, three rows: model's guess, real photo noised to the same level, combined
+def draw_strip(snaps, cell=96, gap=4, head=16):
+    if not snaps:
+        return None
+    canvas = np.full((head + 3 * (cell + gap), len(snaps) * (cell + gap) + gap, 3), 40, np.uint8)
+    for c, (t, *imgs) in enumerate(snaps):
+        x0 = gap + c * (cell + gap)
+        cv2.putText(canvas, "done" if t < 0 else f"t={t}", (x0, 12), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (220, 220, 220), 1, cv2.LINE_AA)
+        for r, img in enumerate(imgs):
+            a = np.ascontiguousarray((to01(img) * 255).round().byte().permute(1, 2, 0).numpy())
+            y0 = head + r * (cell + gap)
+            canvas[y0:y0 + cell, x0:x0 + cell] = cv2.resize(a, (cell, cell), interpolation=cv2.INTER_NEAREST)
+    return canvas
+
+def status_text(ev):
+    what = "denoising" if ev["down"] else "stepping back up (resampling)"
+    return f"**Step {ev['i']} of {ev['n']}:** noise level t = {ev['t']}, {what}"
+
+SKIP = gr.skip() if hasattr(gr, "skip") else gr.update()  # leave a component as it is while we stream
+
+def run(index, mask_source, shape, seed, resample, photo, editor_value, show, progress=gr.Progress(track_tqdm=True)):
     x = current_image(index, photo)
     if mask_source == "Draw my own":
         m = drawn_mask(editor_value)
@@ -536,9 +607,18 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, progress
         set_seed(int(seed))
         m = make_mask_batch(1, shape)
     dmg = apply_mask_batch(x, m)
+    resample = int(resample)
+    results = {"Telea": classical_inpaint(dmg, m, "telea"), "Navier-Stokes": classical_inpaint(dmg, m, "ns")}
     set_seed(int(seed))
-    results = {"Telea": classical_inpaint(dmg, m, "telea"), "Navier-Stokes": classical_inpaint(dmg, m, "ns"),
-               f"RePaint (r={int(resample)})": repaint(ema, x, m, jump=J_BEST, resample=int(resample))}
+    if show:
+        for ev in repaint_steps(ema, x, m, J_BEST, resample):
+            if "final" in ev:
+                break
+            yield SKIP, SKIP, status_text(ev), draw_zigzag(ev["ts"], ev["i"]), draw_strip(ev["snaps"])
+        rp = ev["final"]
+    else:
+        rp = repaint(ema, x, m, jump=J_BEST, resample=resample)
+    results[f"RePaint (r={resample})"] = rp
     orig_cls, orig_conf = classify(x)[0]
     dmg_cls = classify(dmg)[0][0]
     gallery = [(big(x), f"original: {orig_cls} ({orig_conf * 100:.0f}%)"), (big(dmg), f"with sticker: {dmg_cls}")]
@@ -550,7 +630,10 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, progress
         rows.append({"method": name, "PSNR in hole": round(masked_psnr(out, x, m).item(), 2),
                      "LPIPS in hole": round(masked_lpips(out, x, m).item(), 3),
                      "predicted class": cls_name, "class changed": "yes" if changed else "no"})
-    return gallery, pd.DataFrame(rows)
+    if show:
+        yield gallery, pd.DataFrame(rows), "**Done.**", draw_zigzag(ev["ts"], ev["n"]), draw_strip(ev["snaps"])
+    else:
+        yield gallery, pd.DataFrame(rows), "", None, None
 
 with gr.Blocks(title="RePaint on product photos") as demo:
     gr.Markdown("# Removing stickers from product photos with RePaint\nThe filled region is a plausible guess, not a faithful restoration.\n\n"
@@ -564,16 +647,25 @@ with gr.Blocks(title="RePaint on product photos") as demo:
             shape = gr.Dropdown(list(MASK_FUNCS), value="rectangle", label="sticker shape")
             seed = gr.Slider(0, 999, value=7, step=1, label="seed")
             resample = gr.Slider(1, 3, value=1, step=1, label="resamplings r")
+            show = gr.Checkbox(value=False, label="show the process while it runs (a bit slower)")
             run_btn = gr.Button("Remove the sticker", variant="primary")
         with gr.Column():
             editor = gr.ImageEditor(label="draw over the area to remove", type="numpy", height=340, sources=(),
                                     brush=gr.Brush(default_size=20, colors=["#ff3b30"]))
+    with gr.Accordion("Watch it work (tick the box on the left before pressing the button)", open=True):
+        status = gr.Markdown()
+        zigzag = gr.Image(label="noise level during the run: it goes back up whenever RePaint resamples", interactive=False, height=230)
+        strip = gr.Image(label="snapshots from the run, noisiest on the left", interactive=False)
+        gr.Markdown("Rows, top to bottom: **the model's guess** for the whole image at that noise level; "
+                    "**your real photo** noised to the same level, which is pasted over everything outside the sticker; "
+                    "**the combined image**, which the next step starts from. t = 999 is pure static, t = 0 is clean.")
     gallery = gr.Gallery(columns=5, height="auto", object_fit="contain")
     table = gr.Dataframe(interactive=False)
     index.change(preview, inputs=[index, photo], outputs=[editor, label])
     photo.change(preview, inputs=[index, photo], outputs=[editor, label])
     demo.load(preview, inputs=[index, photo], outputs=[editor, label])
-    run_btn.click(run, inputs=[index, mask_source, shape, seed, resample, photo, editor], outputs=[gallery, table])
+    run_btn.click(run, inputs=[index, mask_source, shape, seed, resample, photo, editor, show],
+                  outputs=[gallery, table, status, zigzag, strip])
 
 
 
