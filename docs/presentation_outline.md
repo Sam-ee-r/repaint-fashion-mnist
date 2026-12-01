@@ -37,6 +37,7 @@ Show `figures/final_comparison.png` and `figures/colour_qualitative_irregular.pn
 ## 6. Demo (2 min, optional)
 - Run `python demo/demo_local.py` on the laptop with r = 1 (about 1000 network calls per image). On the M4 MacBook Air one image at r = 3 took about 22 s, so r = 1 is the one to use live. Colab is not available (GPU quota), so run `--check` the day before and keep `demo_files/check.png` as a backup picture.
 - Show: a test image with a generated sticker, then an uploaded photo, then a hand-drawn mask.
+- Tick "show the process while it runs" for one run (r = 2 or 3 shows the zigzag in the noise plot). Point at the strip: static on the left, the item appears, and the middle row is the real photo noised to the same level. This is the key line made visible.
 - Say plainly that the fill is a plausible guess, not what was really there.
 
 ## 7. Limits and close (1 min)

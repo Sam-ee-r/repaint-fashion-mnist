@@ -563,16 +563,22 @@ def repaint_steps(model, x0, mask, jump, resample, n_updates=20, n_snaps=8):
             yield {"i": i + 1, "n": n, "t": t_cur, "down": down, "ts": ts, "snaps": snaps}
     yield {"final": x.cpu(), "n": n, "ts": ts, "snaps": snaps}
 
-# noise level against step: a straight line down without resampling, a zigzag with it
-def draw_zigzag(ts, step):
-    fig = Figure(figsize=(5.5, 2.2), dpi=110)
+# noise level against step: a straight line down without resampling, teeth with it
+# each tooth is only j levels tall, so the right panel zooms in on the steps around the dot
+def draw_zigzag(ts, step, window=120):
+    fig = Figure(figsize=(8, 2.3), dpi=110)
     FigureCanvasAgg(fig)
-    ax = fig.add_subplot(111)
-    ax.plot(range(len(ts)), ts, color="#6b7fd7", linewidth=1)
-    ax.plot([step], [ts[step]], "o", color="#ff9500")
-    ax.set_xlabel("step of the run")
-    ax.set_ylabel("noise level t")
-    ax.set_ylim(-30, T + 30)
+    full, zoom = fig.subplots(1, 2, gridspec_kw={"width_ratios": [1.2, 1]})
+    full.plot(range(len(ts)), ts, color="#6b7fd7", linewidth=1)
+    full.plot([step], [ts[step]], "o", color="#ff9500")
+    full.set_xlabel("step of the run")
+    full.set_ylabel("noise level t")
+    full.set_ylim(-30, T + 30)
+    lo = max(0, min(step - window // 2, len(ts) - 1 - window))
+    hi = min(len(ts) - 1, lo + window)
+    zoom.plot(range(lo, hi + 1), ts[lo:hi + 1], color="#6b7fd7", linewidth=1)
+    zoom.plot([step], [ts[step]], "o", color="#ff9500")
+    zoom.set_xlabel(f"zoom: steps {lo} to {hi}")
     fig.tight_layout()
     fig.canvas.draw()
     return np.asarray(fig.canvas.buffer_rgba())[..., :3].copy()
@@ -654,7 +660,7 @@ with gr.Blocks(title="RePaint on product photos") as demo:
                                     brush=gr.Brush(default_size=20, colors=["#ff3b30"]))
     with gr.Accordion("Watch it work (tick the box on the left before pressing the button)", open=True):
         status = gr.Markdown()
-        zigzag = gr.Image(label="noise level during the run: it goes back up whenever RePaint resamples", interactive=False, height=230)
+        zigzag = gr.Image(label="noise level during the run. Left: the whole run. Right: zoom on the orange dot, where each tooth is one resampling", interactive=False, height=230)
         strip = gr.Image(label="snapshots from the run, noisiest on the left", interactive=False)
         gr.Markdown("Rows, top to bottom: **the model's guess** for the whole image at that noise level; "
                     "**your real photo** noised to the same level, which is pasted over everything outside the sticker; "
