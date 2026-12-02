@@ -1,32 +1,12 @@
-# Code walkthrough
+# Code walkthrough: code with its explanation
 
-The real code from the project, with an explanation next to each piece. Every code block is copied from the notebook cell named above it, so it is exactly what ran. The main source is the colour notebook (`notebooks/RePaint_Colour_Fashion_Products.ipynb`), which is also what `demo/demo_local.py` is built from. Study A's notebook has the same pipeline with a smaller U-Net, and its differences are at the end.
+This is the colour notebook (`notebooks/RePaint_Colour_Fashion_Products.ipynb`, Study B) in the order it runs. Every code block is copied straight from the notebook or from `demo/demo_local.py`, so it matches the files exactly. Plotting code is left out, and a few print lines remain. Under each block is what it does, line by line where that helps.
 
-Words you may need: `x0` is the real clean image, `t` is the noise level (0 is clean, 999 is pure static), `T = 1000`, `mask` is 1 on hidden pixels and 0 on visible ones.
+Study A (Fashion-MNIST) is the same pipeline with a smaller U-Net and 28x28 grayscale images. The differences are listed at the end.
 
-| Part | What it does |
-|---|---|
-| 1 | Settings, data, split |
-| 2 | Masks |
-| 3 | The U-Net |
-| 4 | DDPM maths: noising, loss, one denoising step |
-| 5 | Training |
-| 6 | RePaint |
-| 7 | Classical baselines |
-| 8 | Classifier |
-| 9 | Metrics |
-| 10 | Final comparison |
-| 11 | Paired bootstrap |
-| 12 | The demo functions |
-| 13 | What differs in Study A |
+Conventions used everywhere: images are float tensors in the range -1 to 1, shaped (N, 3, 64, 64). A mask is 1 where a pixel is hidden and 0 where it is visible. `t` is the noise level, 0 (clean) to 999 (pure static).
 
----
-
-## 1. Settings, data and the split
-
-**Say it simply:** one dataset of 64x64 product photos, 10 article types, split once with a fixed seed so train and test never change.
-
-Settings (colour notebook, cell 7):
+## 0. Settings (cell 7)
 
 ```python
 IMG = 64          # image size
@@ -39,11 +19,11 @@ R_BEST, J_BEST = 3, 5   # setting chosen in the main Fashion-MNIST notebook
 T = 1000
 ```
 
-- `EPOCHS`, `BATCH`: training length and batch size. `N_FINAL` (300) and `N_PILOT` (100) are how many test images the final and pilot experiments use.
-- `R_BEST, J_BEST = 3, 5`: the RePaint setting used for the final comparison (3 resamplings, jump length 5).
+- `IMG` is the image side, `N_CLASSES` the number of article types kept, `EPOCHS` and `BATCH` the training settings.
+- `N_FINAL = 300` is the size of the final comparison and `N_PILOT = 100` the size of the pilot experiments.
+- `R_BEST, J_BEST = 3, 5` are the RePaint settings used for the final run: three resamplings, jump length five. `T = 1000` is the number of noise steps.
 
-Loading the photos (cell 9):
-
+## 1. Data (cells 9 and 10)
 
 ```python
 CACHE = f"{PROJECT_DIR}/data/products_{IMG}.pt"
@@ -79,12 +59,10 @@ else:
     torch.save(data, CACHE)
 ```
 
-- `to_square` pastes each photo onto a white square canvas first, so a wide or tall photo is not stretched, then shrinks it to 64x64.
-- The `else` branch runs once: it downloads the dataset, counts article types, keeps the 10 most common (`classes`), and fills a `uint8` array. The result is saved to `CACHE`, so later runs just load it. `products_64.pt` is that file.
-- Stored shape is `(N, 3, 64, 64)`, with pixel values 0 to 255.
-
-The split and helpers (cell 10):
-
+- `to_square` pastes the photo in the middle of a white square, so nothing is stretched, then shrinks it to 64x64 with bicubic resampling. (The demo's own-photo upload crops to a square instead, so a wide photo loses its sides there but would have been padded here.)
+- If the cache file exists it is loaded. This is `products_64.pt`, the file you downloaded for the demo.
+- Otherwise the Hugging Face dataset is read and the article types are counted. `value_counts().index[:N_CLASSES]` keeps the 10 most common, so class 0 is the most common type (T-shirts).
+- `imgs` holds every kept photo as `uint8`, and `labels` the class number. The final dictionary has the images reordered to (N, 3, 64, 64), the labels, and the class names.
 
 ```python
 # fixed 90/10 train/test split
@@ -108,15 +86,11 @@ def batches(u8, y, bs, shuffle=True):
         yield to_float(u8[j]), y[j]
 ```
 
-- A random generator with a fixed seed (`manual_seed(0)`) shuffles the indices, so the split is identical every time. The first 10% is test, the rest is train. The demo repeats these exact lines, so it uses the same test images.
-- `to_float` maps 0 to 255 into the range -1 to 1. Everything from here on, including the model, works in that range.
-- `batches` yields shuffled batches. When shuffling, it drops a last partial batch, so every batch has the same size.
+- A generator with a fixed seed (0) shuffles the indices. The first tenth is the test set (2,544 images) and the rest is training (22,897). The fixed seed is why the demo can rebuild exactly the same split.
+- `to_float` turns pixel values 0 to 255 into -1 to 1. The `uint8` copy is kept in memory to save RAM, and conversion happens per batch.
+- `batches` is a small data loader. When shuffling it visits the indices in random order and drops the last incomplete batch (`len(idx) - bs + 1`).
 
----
-
-## 2. Masks
-
-**Say it simply:** a mask is a 64x64 grid of 0s and 1s. A 1 means that pixel is hidden.
+## 2. Masks (cell 12)
 
 ```python
 def create_rectangle_mask(h=IMG, w=IMG):
@@ -159,17 +133,15 @@ def apply_mask_batch(images, masks, fill=-1.0):
     return images * (1 - masks) + fill * masks
 ```
 
-- **Rectangle:** a random top-left corner and a random width and height (14 to 28 pixels), clipped at the image edge.
-- **Irregular:** one big circle near the middle plus three small circles anywhere. `cv2.circle(..., -1)` means a filled circle.
-- **Thin:** two lines drawn with `cv2.line`, like watermark strokes.
-- `make_mask_batch` stacks one mask per image and adds a channel dimension, giving shape `(N, 1, 64, 64)`. The single channel is shared by all three colour channels.
-- `apply_mask_batch` is `images * (1 - masks) + fill * masks`. Visible pixels are kept, and hidden pixels become -1, which is black.
+- Each generator returns a 64x64 map of 0s and 1s with a random position and size.
+- **Rectangle:** the corner is placed between 6 and 28, the width and height are 14 to 28, and it is cut off at the image edge.
+- **Irregular:** one big filled circle (`thickness -1` means filled) with its centre between 18 and 46 and radius 9 to 18, plus three small circles anywhere, radius 4 to 11.
+- **Thin:** two straight lines, one 2 to 4 pixels thick and one 2 pixels thick, from the left part of the image to the right part. They look like watermark strokes.
+- **Square:** a fixed-size square, used for the hole-size experiment.
+- `make_mask_batch` stacks one mask per image into shape (n, 1, 64, 64). The single channel is shared by all three colour channels.
+- `apply_mask_batch` is `images * (1 - masks) + (-1) * masks`: keep visible pixels, paint hidden ones black (-1).
 
----
-
-## 3. The U-Net
-
-**Say it simply:** a network that takes a noisy image and the noise level, and outputs its guess of the noise. It squeezes the image down, thinks, then expands it back, with shortcuts so fine detail survives.
+## 3. The U-Net (cell 14)
 
 ```python
 class SinusoidalTimeEmbedding(nn.Module):
@@ -275,21 +247,14 @@ print("output:", tuple(out.shape))
 print("parameters: %.2f million" % (sum(p.numel() for p in model.parameters()) / 1e6))
 ```
 
-- **`SinusoidalTimeEmbedding`:** turns the number `t` into a vector of sines and cosines at different frequencies. That is how the network knows the noise level.
-- **`ResBlock`:** normalise, SiLU, convolve. Then `time_proj` turns the time vector into one number per channel, and it is added to the feature map. Then a second convolution. The last line adds the input back (`h + self.skip(x)`), which is the residual connection.
-- **`SelfAttention`:** flattens the image into a list of positions, lets every position look at all the others, then adds the result back.
-- **`UNet.__init__`:** `mults=(1, 2, 2, 4)` means channel counts 64, 128, 128, 256 at four resolutions (64, 32, 16 and 8 pixels wide). Attention is used only at the two smallest (`attn_levels=(2, 3)`), because attention over many pixels is expensive.
-- **Down path:** each level is ResBlock, then attention if the level has it, then a stride-2 convolution that halves the size. `skips.append(h)` saves the features just before each shrink.
-- **Middle:** ResBlock, attention, ResBlock at 8x8.
-- **Up path:** `torch.cat([h, skips.pop()], dim=1)` glues the saved features from the same level onto the upsampled ones. That is the U-Net shortcut. Then ResBlock, attention, and `Upsample` doubles the size.
-- **Output:** GroupNorm, SiLU and a convolution back to 3 channels. The output has the same shape as the input and is read as the predicted noise.
-- This model has 8.83M parameters.
+- **`SinusoidalTimeEmbedding`** turns the number `t` into a vector of sines and cosines at different frequencies, so the network can tell noise levels apart.
+- **`ResBlock`** normalises (`GroupNorm`), applies SiLU and a 3x3 convolution. It then adds the time information: `time_proj` is a linear layer that turns the time vector into one number per channel, added to every pixel of that channel. After a second normalise, SiLU and convolution it returns `h + self.skip(x)`, which is the residual connection. `skip` is a 1x1 convolution only when the channel count changes.
+- **`SelfAttention`** flattens the feature map into a list of positions, lets every position attend to every other (`MultiheadAttention`, 4 heads), and adds the result back to the input.
+- **`UNet.__init__`:** `mults=(1, 2, 2, 4)` with `base=64` gives channel counts 64, 128, 128, 256. Level `i` works at 64 divided by 2 to the power `i`, so 64, 32, 16 and 8 pixels. Attention is used only at levels 2 and 3 (16 and 8 pixels), where it is cheap. Each down level is a ResBlock, optional attention, and a stride-2 convolution to halve the size (the last level does not shrink). The middle is ResBlock, attention, ResBlock at 8x8. The up path mirrors the down path, and each up ResBlock takes `ch + c` input channels because the skip features are concatenated.
+- **`UNet.forward`:** the time embedding is computed once. On the way down, each level's output is saved in `skips` before shrinking. On the way up, `torch.cat([h, skips.pop()], dim=1)` joins the matching saved features, so fine detail survives the bottleneck. The last convolution outputs 3 channels: the **predicted noise**, same shape as the input.
+- The last four lines are a quick shape check: a random input goes in, the output must have the same shape, and the parameter count is printed (8.83 million).
 
----
-
-## 4. DDPM maths
-
-**Say it simply:** add noise to a real image in one jump (`q_sample`), ask the model to guess the noise, and score the guess (`ddpm_loss`). To generate, take one small cleaning step at a time (`p_sample_step`).
+## 4. DDPM maths (cell 16)
 
 ```python
 betas = torch.linspace(1e-4, 0.02, T, device=device)
@@ -338,22 +303,19 @@ def sample(model, n=16, show_progress=True):
     return x
 ```
 
-- **`betas`:** how much noise is added at each step, rising steadily from 0.0001 to 0.02. `alphas = 1 - betas`. `alpha_bar` is the running product, the fraction of the original signal left at step t.
-- **`extract(a, t)`:** picks `a[t]` for each image in the batch and reshapes it to `(B, 1, 1, 1)` so it multiplies a whole image.
-- **`q_sample`:** `sqrt(alpha_bar[t]) * x0 + sqrt(1 - alpha_bar[t]) * noise`. A noisy version of `x0` at level t, in one step, with no loop.
-- **`ddpm_loss`:** pick a random `t` for every image, noise it, run the model, and compare with the true noise using mean squared error. The `autocast` line only matters on an NVIDIA GPU, where it uses 16-bit maths for speed.
-- **`p_sample_step`:**
+- `betas` is the noise added at each step, growing linearly from 0.0001 to 0.02. `alphas = 1 - betas`. `alpha_bar` is the running product of `alphas`: how much of the original image is left at step `t`.
+- `post_var`, `post_coef_x0` and `post_coef_xt` are the coefficients of the reverse step, computed once.
+- `extract(a, t)` picks the value of `a` at each image's step and reshapes it so it multiplies a whole image.
+- **`q_sample(x0, t)`** jumps straight to noise level `t`: `sqrt(alpha_bar[t]) * x0 + sqrt(1 - alpha_bar[t]) * noise`. It is used for training and, in RePaint, to noise the real photo.
+- **`ddpm_loss`** picks a random `t` for each image, noises it, asks the model to predict the noise, and returns the mean squared error. Mixed precision (`autocast`) is used only on a CUDA GPU, and `.float()` keeps the loss itself in full precision.
+- **`p_sample_step`** is one denoising step from `t` to `t - 1`:
   1. The model predicts the noise `eps`.
-  2. `x0_hat` is the model's estimate of the clean image, and `.clamp(-1, 1)` keeps it in range.
-  3. `mean` blends `x0_hat` and the current image with the posterior coefficients. It is the average of the previous step.
-  4. It adds random noise scaled by `post_var`, except at `t = 0`, where no noise is added.
-- **`sample`:** starts from `randn` static and calls `p_sample_step` for t = 999 down to 0. This is plain generation, with no mask.
+  2. `x0_hat` is the model's estimate of the clean image, forced into [-1, 1] with `.clamp`.
+  3. `mean = post_coef_x0 * x0_hat + post_coef_xt * x_t` mixes that estimate with the current noisy image.
+  4. Unless `t` is 0, random noise scaled by `sqrt(post_var[t])` is added.
+- **`sample`** starts from random static and calls `p_sample_step` from 999 down to 0. This is plain generation, without RePaint.
 
----
-
-## 5. Training
-
-**Say it simply:** show the model noisy images over and over and nudge its weights to make better noise guesses. Keep a smoothed copy of the weights (EMA) for sampling.
+## 5. Training (cell 18)
 
 ```python
 CKPT = f"{PROJECT_DIR}/checkpoints/ddpm_color.pt"
@@ -411,28 +373,19 @@ for epoch in range(start_epoch, EPOCHS):
         show_grid(sample(ema, n=16, show_progress=False), f"EMA samples after epoch {epoch+1}")
 ```
 
-- **Resume:** if `ddpm_color.pt` exists it reloads the weights, the EMA weights, the optimiser and the epoch count, so a Colab disconnect loses little.
-- **`ema`:** a copy of the model that never trains (`requires_grad_(False)`). `ema_update` does `ema = 0.999 * ema + 0.001 * model` after every batch, a slow-moving average of the weights.
-- **`GradScaler`:** guards 16-bit training against tiny gradients disappearing. It is enabled only on CUDA.
-- **Per batch:**
-  1. Randomly flip each image left to right (a data augmentation, not mentioned in the report).
-  2. Compute `ddpm_loss`.
-  3. `scale(loss).backward()` computes gradients.
-  4. `unscale_` then `clip_grad_norm_(..., 1.0)` caps the gradient size.
-  5. `scaler.step(opt)` is the Adam update.
-  6. `ema_update`.
-- **Every epoch:** record the average loss and save a checkpoint with the keys `model`, `ema`, `opt`, `epoch` and `losses`. The demo loads `ckpt["ema"]`.
-- **Every 10 epochs:** draw sample images, as a progress check.
+- `ddpm` is the model being trained. `ema` is a copy with gradients turned off, which is only updated by averaging. If a checkpoint file exists, everything (model, EMA, optimiser, epoch count, loss history) is loaded, so training resumes.
+- `ema_update` does `ema = decay * ema + (1 - decay) * model` for every weight with `decay = 0.999`. The EMA weights give smoother, better samples and are what every later step uses.
+- For each batch: images are randomly flipped left to right half the time (`x.flip(3)`, a data augmentation that is not mentioned in the report); `ddpm_loss` is computed; `scaler.scale(loss).backward()` backpropagates with mixed precision; `scaler.unscale_` plus `clip_grad_norm_(..., 1.0)` caps the update size; `scaler.step` and `scaler.update` apply it; then `ema_update`.
+- After every epoch the checkpoint is saved. That file is `ddpm_color.pt`, and the EMA weights are stored under the key `"ema"`. Every 10 epochs a grid of generated samples is shown as a quality check.
 
----
-
-## 6. RePaint, the heart of the project
-
-**Say it simply:** run the normal denoising loop, but after every step overwrite the visible pixels with the real image (noised to the matching level). Sometimes climb back up in noise and redo a stretch.
-
-First the schedule, which is the list of noise levels to visit:
+## 6. RePaint (cell 21)
 
 ```python
+# Order of timesteps RePaint visits.
+# Going down one step = denoise. Going up one step = add noise back (that is the resampling).
+# The last entry, -1, means the clean image.
+# Every `jump` steps we climb back up `jump` steps and denoise again, resample - 1 extra times.
+# resample=1 never climbs, so it is normal DDPM sampling plus the mask rule.
 def repaint_schedule(jump=1, resample=1):
     # extra visits left at each jump point
     jumps = {j: resample - 1 for j in range(0, T - jump, jump)}
@@ -448,20 +401,7 @@ def repaint_schedule(jump=1, resample=1):
                 ts.append(t)
     ts.append(-1)
     return ts
-```
 
-- `jumps` records how many extra visits each jump point still gets (`resample - 1`).
-- Each pass of the `while` loop denoises one step down (`t -= 1`, then record `t`). At a jump point with visits left it climbs back up `jump` steps (`t += 1`, record `t`, `jump` times), and the loop then denoises that stretch again.
-- The final `-1` stands for the clean image.
-
-A real example from running this exact function, with `T = 10` so it fits on a line:
-
-- `repaint_schedule(1, 1)` gives `[9, 8, 7, 6, 5, 4, 3, 2, 1, 0, -1]`. This is r = 1, so it never climbs. Ten denoising steps, then the final `-1`.
-- `repaint_schedule(jump=2, resample=2)` gives `[9, 8, 7, 6, 7, 8, 7, 6, 5, 4, 5, 6, 5, 4, 3, 2, 3, 4, 3, 2, 1, 0, 1, 2, 1, 0, -1]`. Reading it pair by pair, the moves are: down, down, down, UP, UP, down, down, down, down, UP, UP, down, down, down, down, UP, UP, down, down, down, down, UP, UP, down, down, down. The "UP" moves are the resampling, where noise is added back.
-
-Then the sampler itself:
-
-```python
 # mask is 1 on hidden pixels. only the visible part of x0 is ever used
 @torch.no_grad()
 def repaint_chunk(model, x0, mask, jump, resample, show_progress):
@@ -495,20 +435,18 @@ def repaint(model, x0, mask, jump=1, resample=1, show_progress=True, chunk=150):
     return torch.cat(outs)
 ```
 
-- `ts` is the schedule, and `pairs = list(zip(ts[:-1], ts[1:]))` turns it into `(where we are, where we go next)` pairs.
-- `x = torch.randn_like(x0)` starts from pure static.
-- **Going down** (`t_cur < t_last`):
-  1. `x_unknown = p_sample_step(model, x, t_last)` is the model's one-step cleaned guess for the whole image.
-  2. `x_known = q_sample(x0, t_cur)` is the real photo with static added to the new, slightly lower level. At the very end (`t_cur = -1`) it is `x0` itself.
-  3. **The key line:** `x = mask * x_unknown + (1 - mask) * x_known`. Where `mask` is 1 (the sticker) it keeps the model's guess. Where it is 0 (visible) it keeps the real photo.
-- **Going up:** `x = sqrt(alpha) * x + sqrt(beta) * noise` adds one step of noise back to the whole combined image. This is resampling.
-- Only the pixels where `mask = 1` are ever taken from the model, and the visible pixels come from `x0`. That is why the visible region comes back with a maximum difference of 0.0.
-- `repaint` splits a big batch into chunks of 150 so it fits in memory, and joins the results.
-- Cost: only the going-down branch calls the network. The going-up branch is one cheap line.
+This is the core of the project.
 
----
+- **`repaint_schedule(jump, resample)`** returns the list of noise levels to visit, such as 999, 998, ..., 0, then -1 for the clean image. Going down one step is a denoise. Every `jump` steps going down, the loop climbs back up `jump` steps (`t += 1`) and goes down again, `resample - 1` extra times (tracked in the `jumps` dictionary). With `resample = 1` it never climbs. With `r = 3, j = 5` the list has about 5,000 entries, but only the down steps call the network.
+- **`repaint_chunk`** works on one batch.
+  - `pairs` are consecutive entries `(t_last, t_cur)` of the schedule, meaning where we are and where we go next.
+  - `x` starts as pure random noise.
+  - If `t_cur < t_last`, this is a **down step**. `p_sample_step` gives `x_unknown`, the model's one-step denoised guess for the whole image. `x_known` is the real image noised to level `t_cur` using `q_sample`, or the clean image `x0` at the very end (`t_cur = -1`). Then the **key line**: `x = mask * x_unknown + (1 - mask) * x_known` keeps the model's guess inside the hole and the real pixels everywhere else.
+  - Otherwise this is an **up step**: `x = sqrt(alpha_t) * x + sqrt(beta_t) * noise` is one forward noising step on the whole image. This is the resampling.
+- **`repaint`** splits large batches into chunks of 150 so they fit in memory, runs each chunk, and joins the results on the CPU.
+- Because of the final step, the visible pixels come back exactly as they were (the check in the notebook printed a maximum difference of 0.0).
 
-## 7. Classical baselines
+## 7. Classical baselines (cell 24)
 
 ```python
 # opencv wants (H, W, 3) uint8
@@ -534,14 +472,11 @@ def mean_fill(images, masks):
     return images * (1 - masks) + (vis_sum / vis_cnt) * masks
 ```
 
-- OpenCV wants 8-bit images in height, width, channels order, so `to_uint8` and `from_uint8` convert to and from our -1 to 1 tensors.
-- `cv2.inpaint` with `INPAINT_TELEA` or `INPAINT_NS` (Navier-Stokes) fills the hole from its edges inwards, within a radius of 3 pixels.
-- The last two lines of `classical_inpaint` paste the result only into the hole, so visible pixels stay exact, exactly as RePaint's do.
-- `mean_fill` averages the visible pixels per colour channel and puts that colour in the hole.
+- OpenCV wants 8-bit images shaped (height, width, 3), so `to_uint8` and `from_uint8` convert between that and our [-1, 1] tensors.
+- `classical_inpaint` converts the batch, turns the mask into a 0/1 `uint8` array, and calls `cv2.inpaint` on each image with the Telea or Navier-Stokes flag and radius 3. The result is pasted back only into the hole (`m * out + (1 - m) * im`), so the visible pixels are guaranteed identical, as with RePaint.
+- `mean_fill` sums the visible pixels per channel, divides by how many there are, and puts that average colour into the hole.
 
----
-
-## 8. The classifier (the judge)
+## 8. The classifier judge (cell 25)
 
 ```python
 # small CNN judge, trained on clean images only
@@ -583,16 +518,15 @@ else:
             opt_c.zero_grad(); loss.backward(); opt_c.step()
         print(f"epoch {epoch+1}  test acc {test_accuracy(clf)*100:.2f}%")
     torch.save(clf.state_dict(), CLF_CKPT)
+print("clean test accuracy: %.2f%%" % (test_accuracy(clf) * 100))
 ```
 
-- `block` is two convolutions, each with batch normalisation and ReLU, then a max-pool that halves the size. Three blocks take 64 to 32 to 16 to 8, with 32, 64 and 128 channels. That is why the first dense layer expects `128 * 8 * 8` inputs.
-- Dropout (0.3) and a 128-unit layer, then 10 outputs, one per class.
-- `predict` runs it in batches of 500 and returns the class with the highest score. `test_accuracy` is accuracy on the held-out test split.
-- If a saved classifier exists it is loaded. Otherwise it trains for 8 epochs on clean training images with cross-entropy loss and random flips. It never sees masked or inpainted images, and it is not part of RePaint.
+- `SmallCNN` has three blocks. Each block is two 3x3 convolutions with batch norm and ReLU, then max-pooling that halves the size (64 to 32 to 16 to 8). After flatten (128 channels x 8 x 8) come dropout, a 128-unit layer, dropout again and 10 outputs.
+- `predict` runs it in batches of 500 and returns the winning class number for each image.
+- If a saved classifier exists it is loaded. Otherwise it is trained for 8 epochs with Adam (learning rate 1e-3), cross-entropy loss and the same random left-right flip. The notebook printed 91.71% test accuracy, the number the Mac check reproduced.
+- It is trained on clean images only. It is a judge, not part of the inpainting.
 
----
-
-## 9. Metrics
+## 9. Metrics (cell 27)
 
 ```python
 def to01(x):
@@ -650,19 +584,14 @@ def evaluate_method(name, pred, x, y, m, preds_clean, acc_m, seconds, **extra):
     return row, preds
 ```
 
-- **`masked_psnr`:** convert to 0 to 1, then the squared error only where `mask = 1`, divided by the number of hidden values (`3 *` for three colour channels). `10 * log10(1 / mse)` is the PSNR. `mse.clamp(min=1e-10)` is what caps a perfect match at 100 dB.
-- **`masked_ssim`:** `full=True` returns a map of local similarity for the whole image. The code averages only the pixels inside the hole.
-- **`masked_lpips`:** `spatial=True` makes LPIPS return a map instead of one number. The code averages it inside the hole.
-- **`timed`:** a stopwatch that waits for the GPU to finish, so timings are honest.
-- **`evaluate_method`:** turns one method's outputs into one row of the results table:
-  - `acc` is the classifier's accuracy on the inpainted images.
-  - `acc_recovery` is `(acc - acc_m) / (acc_clean - acc_m)`, where `acc_m` is accuracy with the hole left black.
-  - `changed` counts images where the prediction differs from the clean image's prediction, only among images that were correct when clean.
-  - `class_change_rate` is `changed` divided by the number of images correct when clean.
+- `to01` maps [-1, 1] to [0, 1], the range the image metrics expect.
+- **`masked_psnr`** squares the error only where `mask = 1`, divides by the number of hidden values (3 times the hidden pixels, for the three channels), and returns `10 * log10(1 / mse)`. `mse.clamp(min=1e-10)` makes a perfect fill read 100 dB instead of infinity.
+- **`masked_ssim`** computes SSIM for the whole image with `full=True`, which returns a per-pixel map, then averages that map only over hole pixels.
+- **`masked_lpips`** runs the AlexNet-based LPIPS with `spatial=True`, which returns a per-pixel distance map, then averages inside the hole. It works in chunks of 100 images.
+- `timed` runs a function and returns its result and the time taken. On a CUDA GPU it synchronises first, because GPU work is asynchronous and the clock would otherwise be wrong.
+- **`evaluate_method`** builds one row of the results table for one method. `preds` are the classifier's guesses on the inpainted images. `acc_recovery = (acc - acc_m) / (acc_clean - acc_m)`, guarded against dividing by nearly zero. `changed` counts images where the prediction differs from the clean prediction, restricted to images that were correct when clean (`& correct_clean`). `class_change_rate` divides by how many were correct when clean.
 
----
-
-## 10. The final comparison
+## 10. Final comparison (cell 29)
 
 ```python
 g = torch.Generator().manual_seed(123)
@@ -707,16 +636,19 @@ for shape in MASK_FUNCS:
         torch.save(per_img, PI_PATH)
         torch.save(outputs, OUT_PATH)
         print(f"  {shape}: {name} done ({sec:.1f}s)")
+
+fin = pd.DataFrame(rows)
+print(fin.sort_values(["mask_shape", "method"])[["mask_shape", "method", "seconds_total", "psnr_hidden", "ssim_hidden",
+      "lpips_hidden", "acc_masked", "acc_inpainted", "acc_recovery", "n_class_changed", "class_change_rate"]]
+      .round(3).to_string(index=False))
 ```
 
-- A generator with a fixed seed (123) picks the 300 final test images. Each mask shape gets its own fixed seed (`3000 + k`), so every method sees the same images and the same holes.
-- `set_seed(7)` runs right before each method, so RePaint always starts from the same noise.
-- Each entry in `methods` is a name and a small function that produces that method's output.
-- After every method it saves the CSV and the per-image scores (`per_img`), so a disconnect loses nothing and a rerun skips finished work (`done`). The per-image scores are what the bootstrap uses next.
+- A generator with a fixed seed (123) picks the 300 final test images. `f_clean` is the classifier's prediction on the clean images.
+- Each mask shape gets its own fixed seed (`3000 + k`), so every method sees exactly the same images and holes. `f_acc_m` is the accuracy with the hole left black, the baseline for accuracy recovery.
+- The four methods are put in a list as small functions. For each one, `set_seed(7)` runs first so RePaint always starts from the same noise. The method is run and timed, scored with `evaluate_method`, and the per-image PSNR, SSIM, LPIPS and predictions are stored for the bootstrap. Only 24 outputs per method are kept for the figures.
+- The CSV and the stored tensors are saved after every method, and finished (method, shape) pairs are skipped on a rerun. That is what let the long Colab run survive disconnects.
 
----
-
-## 11. Paired bootstrap
+## 11. Paired bootstrap (cell 30)
 
 ```python
 # paired bootstrap: RePaint minus Navier-Stokes on the same images, 95% intervals
@@ -748,20 +680,19 @@ for shape in MASK_FUNCS:
                   "RePaint worse" if ((hi < 0) if hb else (lo > 0)) else "no clear difference")
         table.append({"shape": shape, "metric": metric, "RePaint - NS": np.nanmean(diff),
                       "CI low": lo, "CI high": hi, "verdict": verdict})
+boot_df = pd.DataFrame(table)
+boot_df.to_csv(f"{PROJECT_DIR}/results/bootstrap_color.csv", index=False)
+print(boot_df.round(4).to_string(index=False))
 ```
 
-- `boot_idx` is a table of 2,000 rows by 300 columns of random image indices, drawn with replacement. One row is one resampled test set.
-- The **same table** is used for RePaint and for Navier-Stokes. That is what makes it a paired bootstrap: both methods are scored on the same resampled images.
-- `boot_stats` computes each metric's average on every resampled set: PSNR, SSIM, LPIPS, accuracy, and the class-change rate (changes divided by the number of right-when-clean images in that resample).
-- `diff = a[metric] - b[metric]` is RePaint minus Navier-Stokes in each of the 2,000 resamples.
-- `np.nanpercentile(diff, [2.5, 97.5])` gives the 95% interval.
-- The verdict is "RePaint better" only if the whole interval is on the good side of zero, which is above zero for "higher is better" metrics and below zero for "lower is better" ones. If the interval crosses zero it says "no clear difference".
+- `boot_idx` is a table of 2,000 rows, each holding 300 random image indices drawn with replacement. The same table is used for both methods, which is what makes the comparison **paired**.
+- `boot_stats` recomputes five numbers for each of the 2,000 resamples: mean PSNR, SSIM and LPIPS, accuracy, and the class-change rate (changed images divided by the number correct when clean in that resample).
+- For each metric it subtracts Navier-Stokes from RePaint within each resample, giving 2,000 differences. `np.nanpercentile(diff, [2.5, 97.5])` is the 95% interval.
+- The verdict rule: for "higher is better" metrics the result counts as clear only if the whole interval is above zero, and for "lower is better" only if it is below zero. If the interval straddles zero it says "no clear difference", and if it lies entirely on the bad side it says "RePaint worse". The table is saved as `bootstrap_color.csv`, which is Table 4 of the report.
 
----
+## 12. Demo code (`demo/demo_local.py`, the same as notebook cell 38)
 
-## 12. The demo functions
-
-These are in `demo/demo_local.py` and the colour notebook's demo cell. First the classifier's top guesses, then the snapshot version of RePaint and its two drawing helpers:
+These pieces were added after the report was submitted.
 
 ```python
 # the evaluation classifier's best guesses with how sure it is (it only knows the 10 trained types)
@@ -776,7 +707,12 @@ def preview(index, photo):
     x = current_image(index, photo)
     text = ", ".join(f"{name} ({prob * 100:.0f}%)" for name, prob in classify(x))
     return big(x), f"**Classifier's top 3 guesses:** {text}"
+```
 
+- `classify` runs the classifier on one image and returns the top `k` classes with their probabilities (`softmax` turns the raw scores into percentages, `topk` keeps the best three).
+- `preview` builds the label shown under the selected image: the three guesses with their percentages.
+
+```python
 # ---- "watch it work": the RePaint loop again, but it hands back snapshots as it goes ----
 # It is a copy of repaint_chunk for one image. It makes the same random draws in the same order,
 # so for the same seed the final image is identical to repaint(). Only the snapshots are extra.
@@ -856,24 +792,21 @@ def draw_strip(snaps, mask=None, cell=96, gap=4, head=16):
                 cv2.drawContours(tile, outline, -1, (255, 214, 0), 1)
             canvas[y0:y0 + cell, x0:x0 + cell] = tile
     return canvas
-```
 
-- **`classify`:** runs the classifier, applies softmax to turn the scores into percentages, and keeps the top 3.
-- **`repaint_steps`:** the same loop as `repaint_chunk`, for one image, but a generator. It makes the same random draws in the same order, so the final image is identical to `repaint`. I checked that (maximum difference 0.0). The extras are the snapshots and updates it yields.
-  - `update_at` and `snap_at` choose when to send a progress update (20 times) and when to take a snapshot (8 times).
-  - A snapshot stores `(t, model's guess, real photo noised, combined)`.
-- **`draw_zigzag`:** plots noise level against step. The right panel zooms in so each tooth of the resampling zigzag is visible.
-- **`draw_strip`:** builds the three-row picture with one column per snapshot, and draws a yellow outline around the sticker in every tile.
-
-Then the function the button calls:
-
-```python
 def status_text(ev):
     what = "denoising" if ev["down"] else "stepping back up (resampling)"
     return f"**Step {ev['i']} of {ev['n']}:** noise level t = {ev['t']}, {what}"
 
 SKIP = gr.skip() if hasattr(gr, "skip") else gr.update()  # leave a component as it is while we stream
+```
 
+- **`repaint_steps`** is a copy of `repaint_chunk` for one image that also yields snapshots. It makes exactly the same random draws in the same order, so for the same seed its final image is identical to `repaint()` (I checked this: the largest difference was 0.0, including with resampling).
+- `update_at` and `snap_at` choose which steps produce a progress update (20 of them) and which produce a snapshot (8). A snapshot is taken at the next down step, and stores the model's guess, the noised real image, and the combined image.
+- **`draw_zigzag`** plots the noise level against the step. The left panel is the whole run and the right panel zooms in around the orange dot, where each tooth is one resampling. It uses matplotlib's plain `Figure` and `FigureCanvasAgg` instead of `pyplot`, which is safe to call from a background thread.
+- **`draw_strip`** builds the picture of snapshots with plain NumPy and OpenCV. Each column is a snapshot and the three rows are the model's guess, the noised real photo and the combined image. If a mask is given, `cv2.findContours` finds the sticker's outline and `cv2.drawContours` draws it on every tile, in dark first and then yellow.
+- `status_text` writes the "Step i of n" line, and `SKIP` tells Gradio to leave a component unchanged while results stream in.
+
+```python
 def run(index, mask_source, shape, seed, resample, photo, editor_value, show, progress=gr.Progress(track_tqdm=True)):
     x = current_image(index, photo)
     if mask_source == "Draw my own":
@@ -913,66 +846,17 @@ def run(index, mask_source, shape, seed, resample, photo, editor_value, show, pr
         yield gallery, pd.DataFrame(rows), "", None, None
 ```
 
-- It is a generator (`yield`), so Gradio updates the page as it goes.
-- It builds the mask: either your drawing or a generated one. `apply_mask_batch` makes the damaged image.
-- It runs Telea and Navier-Stokes first. Then it sets the seed and runs RePaint, either streaming through `repaint_steps` when the box is ticked, or plain `repaint`.
-- Then it classifies the original, the damaged image and each output. It builds the gallery with captions (`class changed` is shown when the class differs from the original's), and a table of PSNR, LPIPS and predicted class per method.
+- `run` is the function behind the button, and it is a generator (it uses `yield`), so Gradio can show updates as it goes.
+- It picks the image (a test image or an uploaded photo), builds the mask (generated with the seed, or drawn by you), and blacks out the hole.
+- The two classical baselines are computed first. Then `set_seed` runs, and RePaint is run either with streaming (`repaint_steps`, if the box is ticked) or normally (`repaint`).
+- It then classifies the original, the damaged image, and each output. A method's output is marked "class changed" if its class differs from the original's prediction. Note that the demo compares against the original's prediction even if that prediction was wrong, whereas the report only counts images the classifier got right when clean.
+- It returns the gallery, the metrics table, the status text and the two process pictures.
 
----
+## Where Study A (Fashion-MNIST) differs
 
-## 13. What differs in Study A (Fashion-MNIST)
-
-The pipeline is the same. The differences:
-- Images are 28x28 with 1 channel, and the metrics and masks are scaled to match. LPIPS needs 3 channels, so the notebook upsamples to 64 and repeats the channel.
-- The U-Net is written out level by level instead of with a loop, and has 2 resolution levels (28 to 14 to 7), with attention only in the middle. It has 2.03M parameters.
-
-```python
-class UNet(nn.Module):
-    def __init__(self, base=64, time_dim=256):
-        super().__init__()
-        self.time_mlp = nn.Sequential(
-            SinusoidalTimeEmbedding(base),
-            nn.Linear(base, time_dim), nn.SiLU(), nn.Linear(time_dim, time_dim),
-        )
-        self.in_conv = nn.Conv2d(1, base, 3, padding=1)
-
-        # going down: 28 -> 14 -> 7
-        self.down1 = ResBlock(base, base, time_dim)
-        self.pool1 = nn.Conv2d(base, base, 3, stride=2, padding=1)
-        self.down2 = ResBlock(base, base * 2, time_dim)
-        self.pool2 = nn.Conv2d(base * 2, base * 2, 3, stride=2, padding=1)
-
-        self.mid1 = ResBlock(base * 2, base * 2, time_dim)
-        self.mid_attn = SelfAttention(base * 2)
-        self.mid2 = ResBlock(base * 2, base * 2, time_dim)
-
-        # going up, channels include the skip connections
-        self.up2 = ResBlock(base * 4, base * 2, time_dim)
-        self.up1 = ResBlock(base * 3, base, time_dim)
-
-        self.out_norm = nn.GroupNorm(8, base)
-        self.out_conv = nn.Conv2d(base, 1, 3, padding=1)
-
-    def forward(self, x, t):
-        t_emb = self.time_mlp(t)
-        h = self.in_conv(x)
-
-        h = self.down1(h, t_emb);  s1 = h
-        h = self.pool1(h)
-        h = self.down2(h, t_emb);  s2 = h
-        h = self.pool2(h)
-
-        h = self.mid2(self.mid_attn(self.mid1(h, t_emb)), t_emb)
-
-        h = F.interpolate(h, scale_factor=2, mode="nearest")
-        h = self.up2(torch.cat([h, s2], dim=1), t_emb)
-        h = F.interpolate(h, scale_factor=2, mode="nearest")
-        h = self.up1(torch.cat([h, s1], dim=1), t_emb)
-
-        return self.out_conv(F.silu(self.out_norm(h)))
-```
-
-- `down1`, `down2` and the two strided convolutions shrink 28 to 14 to 7. `s1` and `s2` are the saved skip connections.
-- The middle block at 7x7 has the only attention layer.
-- The up path upsamples with `F.interpolate`, concatenates the skip (`torch.cat`), and runs a ResBlock. The channel counts in `up2` (`base * 4`) and `up1` (`base * 3`) include the skips.
-- Study A's `repaint_schedule` and `repaint` are the same algorithm as in part 6, written as one function instead of a chunked pair.
+- **Images:** 28x28 with 1 channel, so the masks are generated at that scale (the mask functions take `height=28, width=28`). Hidden pixels are set to black as in Study B.
+- **U-Net (2.03M parameters):** two shrinking steps (28 to 14 to 7). There is a ResBlock at 28x28 and one at 14x14 (the 14x14 one has 128 channels), then at 7x7 a ResBlock, self-attention and a ResBlock. On the way up it upsamples with `F.interpolate` (nearest), concatenates the saved features from the same level, and applies a ResBlock. It is written out level by level instead of with a loop, which makes it easier to read.
+- **LPIPS** needs 3 channels and works better above 28x28, so `masked_lpips` upsamples the images and masks to 64x64 and repeats the grayscale channel three times.
+- **PSNR** divides by the hidden pixels only, because there is one channel.
+- **Extra experiments:** the jump-length sweep, three-seed repeats and the full pilot set live in Study A's notebook (sections 11A and 11B).
+- **`repaint`** is a single function with no chunking, since the images are small.
