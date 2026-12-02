@@ -70,7 +70,7 @@ demo/        demo_local.py, README.md                     run the colour demo wi
 data/        fashion-mnist/                              the four Fashion-MNIST .gz files
 results/     CSV tables from the experiments (Study B files end in _color)
 figures/     every figure from the notebook and report
-docs/        Project_Report.pdf, Project_Proposal.pdf, viva_notes.md, presentation_outline.md
+docs/        Project_Report.pdf, Project_Proposal.pdf, viva_notes.md, presentation_outline.md, code_walkthrough.md
 paper/       the RePaint paper
 ```
 
